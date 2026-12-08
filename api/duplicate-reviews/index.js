@@ -6,50 +6,6 @@ const safeParseInt = (val) => {
   return isNaN(parsed) ? null : parsed;
 };
 
-async function ensureQueueSchema(pool) {
-  await pool.request().query(`
-    IF OBJECT_ID('dbo.DuplicateReviewQueue', 'U') IS NULL
-    BEGIN
-      CREATE TABLE dbo.DuplicateReviewQueue (
-        ReviewID INT IDENTITY(1,1) PRIMARY KEY,
-        CandidateID_A INT NOT NULL,
-        CandidateID_B INT NULL,
-        MatchReason NVARCHAR(255) NULL,
-        Notes NVARCHAR(MAX) NULL,
-        Status NVARCHAR(50) NOT NULL DEFAULT 'Pending',
-        FlaggedByUserID INT NULL,
-        FlaggedDate DATETIME NOT NULL DEFAULT GETDATE(),
-        ResolvedByUserID INT NULL,
-        ResolvedDate DATETIME NULL
-      );
-    END
-    ELSE
-    BEGIN
-      IF COL_LENGTH('dbo.DuplicateReviewQueue', 'Notes') IS NULL
-        ALTER TABLE dbo.DuplicateReviewQueue ADD Notes NVARCHAR(MAX) NULL;
-      IF COL_LENGTH('dbo.DuplicateReviewQueue', 'FlaggedByUserID') IS NULL
-        ALTER TABLE dbo.DuplicateReviewQueue ADD FlaggedByUserID INT NULL;
-      IF COL_LENGTH('dbo.DuplicateReviewQueue', 'FlaggedDate') IS NULL
-        ALTER TABLE dbo.DuplicateReviewQueue ADD FlaggedDate DATETIME NOT NULL DEFAULT GETDATE();
-      IF COL_LENGTH('dbo.DuplicateReviewQueue', 'ResolvedByUserID') IS NULL
-        ALTER TABLE dbo.DuplicateReviewQueue ADD ResolvedByUserID INT NULL;
-      IF COL_LENGTH('dbo.DuplicateReviewQueue', 'ResolvedDate') IS NULL
-        ALTER TABLE dbo.DuplicateReviewQueue ADD ResolvedDate DATETIME NULL;
-    END
-  `);
-}
-
-async function getQueuePrimaryKeyColumn(pool) {
-  const res = await pool.request().query(`
-    SELECT TOP 1 COLUMN_NAME
-    FROM INFORMATION_SCHEMA.COLUMNS
-    WHERE TABLE_SCHEMA = 'dbo'
-      AND TABLE_NAME = 'DuplicateReviewQueue'
-      AND COLUMNPROPERTY(object_id(TABLE_SCHEMA + '.' + TABLE_NAME), COLUMN_NAME, 'IsIdentity') = 1
-  `);
-  return res.recordset?.[0]?.COLUMN_NAME || 'ReviewID';
-}
-
 async function getRecruitPhoneColumn(pool) {
   const res = await pool.request().query(`
     SELECT TOP 1 COLUMN_NAME
@@ -78,10 +34,7 @@ module.exports = async function (context, req) {
     }
 
     const pool = await sql.connect(connStr);
-    await ensureQueueSchema(pool);
-
     const activeUserId = safeParseInt(req.headers['x-user-id'] || req.query.userId);
-    const pkCol = await getQueuePrimaryKeyColumn(pool);
     const phoneCol = await getRecruitPhoneColumn(pool);
 
     // =========================================================================
@@ -95,7 +48,7 @@ module.exports = async function (context, req) {
         const parsedReviewId = safeParseInt(reviewId);
         const queueRes = await pool.request()
           .input('ReviewID', sql.Int, parsedReviewId)
-          .query(`SELECT TOP 1 * FROM dbo.DuplicateReviewQueue WHERE [${pkCol}] = @ReviewID`);
+          .query(`SELECT TOP 1 * FROM dbo.DuplicateReviewQueue WHERE ReviewID = @ReviewID`);
 
         if (!queueRes.recordset || queueRes.recordset.length === 0) {
           return sendJson(404, { message: 'Duplicate review record not found.' });
@@ -141,12 +94,12 @@ module.exports = async function (context, req) {
         };
 
         const [candidateA, candidateB] = await Promise.all([
-          fetchCandidateFull(item.CandidateID_A),
-          fetchCandidateFull(item.CandidateID_B)
+          fetchCandidateFull(item.CandidateA_ID),
+          fetchCandidateFull(item.CandidateB_ID)
         ]);
 
         return sendJson(200, {
-          reviewId: item[pkCol],
+          reviewId: item.ReviewID,
           matchReason: item.MatchReason || '',
           notes: item.Notes || '',
           status: item.Status || 'Pending',
@@ -162,9 +115,9 @@ module.exports = async function (context, req) {
 
       const listQuery = `
         SELECT 
-          q.[${pkCol}] AS ReviewID,
-          q.CandidateID_A,
-          q.CandidateID_B,
+          q.ReviewID,
+          q.CandidateA_ID,
+          q.CandidateB_ID,
           q.MatchReason,
           q.Notes,
           q.Status,
@@ -175,11 +128,11 @@ module.exports = async function (context, req) {
           b.Surname AS SurnameB,
           u.FullName AS FlaggedByName
         FROM dbo.DuplicateReviewQueue q
-        LEFT JOIN dbo.Recruits a ON q.CandidateID_A = a.RecruitID
-        LEFT JOIN dbo.Recruits b ON q.CandidateID_B = b.RecruitID
+        LEFT JOIN dbo.Recruits a ON q.CandidateA_ID = a.RecruitID
+        LEFT JOIN dbo.Recruits b ON q.CandidateB_ID = b.RecruitID
         LEFT JOIN dbo.Users u ON q.FlaggedByUserID = u.UserID
         WHERE (@Status = 'All' OR ISNULL(q.Status, 'Pending') = @Status)
-        ORDER BY q.FlaggedDate DESC, q.[${pkCol}] DESC;
+        ORDER BY q.FlaggedDate DESC, q.ReviewID DESC;
       `;
 
       const listRes = await request.query(listQuery);
@@ -189,14 +142,14 @@ module.exports = async function (context, req) {
         status: row.Status || 'Pending',
         matchReason: row.MatchReason || (row.FlaggedByName ? `Flagged by ${row.FlaggedByName}` : 'Potential Duplicate'),
         notes: row.Notes || '',
-        candidateA: row.CandidateID_A ? {
-          recruitId: row.CandidateID_A,
-          formattedId: `CID-${String(row.CandidateID_A).padStart(5, '0')}`,
+        candidateA: row.CandidateA_ID ? {
+          recruitId: row.CandidateA_ID,
+          formattedId: `CID-${String(row.CandidateA_ID).padStart(5, '0')}`,
           fullName: `${row.FirstNameA || ''} ${row.SurnameA || ''}`.trim() || 'Unknown Candidate'
         } : null,
-        candidateB: row.CandidateID_B ? {
-          recruitId: row.CandidateID_B,
-          formattedId: `CID-${String(row.CandidateID_B).padStart(5, '0')}`,
+        candidateB: row.CandidateB_ID && row.CandidateB_ID > 0 ? {
+          recruitId: row.CandidateB_ID,
+          formattedId: `CID-${String(row.CandidateB_ID).padStart(5, '0')}`,
           fullName: `${row.FirstNameB || ''} ${row.SurnameB || ''}`.trim() || 'Unknown Candidate'
         } : null
       }));
@@ -232,7 +185,7 @@ module.exports = async function (context, req) {
             SET Status = 'Dismissed',
                 ResolvedByUserID = @ResolvedByUserID,
                 ResolvedDate = GETDATE()
-            WHERE [${pkCol}] = @ReviewID;
+            WHERE ReviewID = @ReviewID;
           `);
 
         return sendJson(200, { message: 'Duplicate review item dismissed.' });
@@ -303,12 +256,12 @@ module.exports = async function (context, req) {
             .input('CurrentReviewID', sql.Int, reviewId)
             .query(`
               UPDATE dbo.DuplicateReviewQueue
-              SET CandidateID_A = @SurvivingID
-              WHERE CandidateID_A = @DiscardedID AND [${pkCol}] != @CurrentReviewID AND Status = 'Pending';
+              SET CandidateA_ID = @SurvivingID
+              WHERE CandidateA_ID = @DiscardedID AND ReviewID != @CurrentReviewID AND Status = 'Pending';
 
               UPDATE dbo.DuplicateReviewQueue
-              SET CandidateID_B = @SurvivingID
-              WHERE CandidateID_B = @DiscardedID AND [${pkCol}] != @CurrentReviewID AND Status = 'Pending';
+              SET CandidateB_ID = @SurvivingID
+              WHERE CandidateB_ID = @DiscardedID AND ReviewID != @CurrentReviewID AND Status = 'Pending';
             `);
 
           // 4. Mark current review record as Merged
@@ -321,7 +274,7 @@ module.exports = async function (context, req) {
               SET Status = 'Merged',
                   ResolvedByUserID = @ResolvedByUserID,
                   ResolvedDate = GETDATE()
-              WHERE [${pkCol}] = @ReviewID;
+              WHERE ReviewID = @ReviewID;
             `);
 
           // 5. Remove the discarded duplicate Recruit record

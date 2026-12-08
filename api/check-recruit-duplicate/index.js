@@ -10,21 +10,32 @@ module.exports = async function (context, req) {
     const surname = (req.query.surname || req.body?.surname || '').trim();
     const idType = (req.query.idType || req.body?.idType || '').trim();
     const idNumber = (req.query.idNumber || req.body?.idNumber || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
-    const currentRecruitId = req.query.recruitId || req.body?.recruitId || 0;
+    const currentRecruitId = parseInt(req.query.recruitId || req.body?.recruitId || 0, 10) || 0;
 
     const pool = await sql.connect(process.env.SqlConnectionString || process.env.DATABASE_URL);
+
+    // Detect whether dbo.Recruits uses Phone or ContactNumber
+    const colCheck = await pool.request().query(`
+      SELECT TOP 1 COLUMN_NAME
+      FROM INFORMATION_SCHEMA.COLUMNS
+      WHERE TABLE_SCHEMA = 'dbo'
+        AND TABLE_NAME = 'Recruits'
+        AND COLUMN_NAME IN ('Phone', 'ContactNumber')
+      ORDER BY CASE WHEN COLUMN_NAME = 'Phone' THEN 1 ELSE 2 END
+    `);
+    const phoneCol = colCheck.recordset?.[0]?.COLUMN_NAME || 'Phone';
 
     // =========================================================================
     // TIER 1: High Confidence Match (Email OR Contact Number)
     // =========================================================================
     if (email || phoneRaw) {
-      let tier1Query = `
+      const tier1Query = `
         SELECT TOP 1 
           r.RecruitID,
           r.FirstName,
           r.Surname,
           r.Email,
-          r.ContactNumber,
+          r.[${phoneCol}] AS ContactNumber,
           ISNULL(u.FullName, 'Recruiter') AS LastRecruiter,
           a.DateSourced,
           p.PositionTitle,
@@ -43,7 +54,7 @@ module.exports = async function (context, req) {
           AND (
             (@Email != '' AND LOWER(LTRIM(RTRIM(r.Email))) = @Email)
             OR
-            (@PhoneRaw != '' AND REPLACE(REPLACE(REPLACE(REPLACE(r.ContactNumber, ' ', ''), '-', ''), '+', ''), '(', '') = @PhoneRaw)
+            (@PhoneRaw != '' AND REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(ISNULL(r.[${phoneCol}], ''), ' ', ''), '-', ''), '+', ''), '(', ''), ')', '') = @PhoneRaw)
           )
         ORDER BY a.DateSourced DESC, r.RecruitID DESC;
       `;
@@ -62,7 +73,7 @@ module.exports = async function (context, req) {
 
         context.res.status = 200;
         context.res.body = JSON.stringify({
-          matchType: 'HIGH_CONFIDENCE', // Blocking Banner (Figure 6)
+          matchType: 'HIGH_CONFIDENCE', // Blocking Banner
           matchReason: m.MatchReason,
           candidate: {
             recruitId: m.RecruitID,
@@ -113,7 +124,7 @@ module.exports = async function (context, req) {
         .query(`
           SELECT TOP 1 RecruitID 
           FROM dbo.Recruits 
-          WHERE UPPER(REPLACE(IdNumber, '-', '')) = @IdNumber
+          WHERE UPPER(REPLACE(ISNULL(IdNumber, ''), '-', '')) = @IdNumber
             AND RecruitID != @CurrentRecruitID
         `);
 
@@ -122,18 +133,21 @@ module.exports = async function (context, req) {
 
         // Queue for Admin Duplicate Review
         await pool.request()
-          .input('CandidateID_A', sql.Int, existingId)
-          .input('CandidateID_B', sql.Int, currentRecruitId)
+          .input('CandidateA_ID', sql.Int, existingId)
+          .input('CandidateB_ID', sql.Int, currentRecruitId)
           .input('MatchReason', sql.NVarChar(100), `Matching ID Number (${idType || 'ID'})`)
           .query(`
             IF NOT EXISTS (
               SELECT 1 FROM dbo.DuplicateReviewQueue 
-              WHERE (CandidateID_A = @CandidateID_A AND CandidateID_B = @CandidateID_B)
-                 OR (CandidateID_A = @CandidateID_B AND CandidateID_B = @CandidateID_A)
+              WHERE (
+                (CandidateA_ID = @CandidateA_ID AND CandidateB_ID = @CandidateB_ID)
+                OR (CandidateA_ID = @CandidateB_ID AND CandidateB_ID = @CandidateA_ID)
+              )
+              AND ISNULL(Status, 'Pending') = 'Pending'
             )
             BEGIN
-              INSERT INTO dbo.DuplicateReviewQueue (CandidateID_A, CandidateID_B, MatchReason, Status)
-              VALUES (@CandidateID_A, @CandidateID_B, @MatchReason, 'Pending');
+              INSERT INTO dbo.DuplicateReviewQueue (CandidateA_ID, CandidateB_ID, MatchReason, FlaggedDate, Status)
+              VALUES (@CandidateA_ID, @CandidateB_ID, @MatchReason, GETDATE(), 'Pending');
             END
           `);
       }
