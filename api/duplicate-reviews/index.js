@@ -6,6 +6,39 @@ const safeParseInt = (val) => {
   return isNaN(parsed) ? null : parsed;
 };
 
+async function ensureQueueSchema(pool) {
+  await pool.request().query(`
+    IF OBJECT_ID('dbo.DuplicateReviewQueue', 'U') IS NULL
+    BEGIN
+      CREATE TABLE dbo.DuplicateReviewQueue (
+        ReviewID INT IDENTITY(1,1) PRIMARY KEY,
+        CandidateID_A INT NOT NULL,
+        CandidateID_B INT NULL,
+        MatchReason NVARCHAR(255) NULL,
+        Notes NVARCHAR(MAX) NULL,
+        Status NVARCHAR(50) NOT NULL DEFAULT 'Pending',
+        FlaggedByUserID INT NULL,
+        FlaggedDate DATETIME NOT NULL DEFAULT GETDATE(),
+        ResolvedByUserID INT NULL,
+        ResolvedDate DATETIME NULL
+      );
+    END
+    ELSE
+    BEGIN
+      IF COL_LENGTH('dbo.DuplicateReviewQueue', 'Notes') IS NULL
+        ALTER TABLE dbo.DuplicateReviewQueue ADD Notes NVARCHAR(MAX) NULL;
+      IF COL_LENGTH('dbo.DuplicateReviewQueue', 'FlaggedByUserID') IS NULL
+        ALTER TABLE dbo.DuplicateReviewQueue ADD FlaggedByUserID INT NULL;
+      IF COL_LENGTH('dbo.DuplicateReviewQueue', 'FlaggedDate') IS NULL
+        ALTER TABLE dbo.DuplicateReviewQueue ADD FlaggedDate DATETIME NOT NULL DEFAULT GETDATE();
+      IF COL_LENGTH('dbo.DuplicateReviewQueue', 'ResolvedByUserID') IS NULL
+        ALTER TABLE dbo.DuplicateReviewQueue ADD ResolvedByUserID INT NULL;
+      IF COL_LENGTH('dbo.DuplicateReviewQueue', 'ResolvedDate') IS NULL
+        ALTER TABLE dbo.DuplicateReviewQueue ADD ResolvedDate DATETIME NULL;
+    END
+  `);
+}
+
 async function getQueuePrimaryKeyColumn(pool) {
   const res = await pool.request().query(`
     SELECT TOP 1 COLUMN_NAME
@@ -45,6 +78,8 @@ module.exports = async function (context, req) {
     }
 
     const pool = await sql.connect(connStr);
+    await ensureQueueSchema(pool);
+
     const activeUserId = safeParseInt(req.headers['x-user-id'] || req.query.userId);
     const pkCol = await getQueuePrimaryKeyColumn(pool);
     const phoneCol = await getRecruitPhoneColumn(pool);
@@ -236,7 +271,6 @@ module.exports = async function (context, req) {
             `);
 
           // 2. Re-parent all Applications from discardedId to survivingId
-          // If both candidates applied to the exact same RoleID, remove the redundant duplicate application first
           const dedupeAppsReq = new sql.Request(transaction);
           await dedupeAppsReq
             .input('SurvivingID', sql.Int, survivingId)
@@ -290,7 +324,7 @@ module.exports = async function (context, req) {
               WHERE [${pkCol}] = @ReviewID;
             `);
 
-          // 5. Remove the discarded duplicate Recruit record now that all Applications have carried over
+          // 5. Remove the discarded duplicate Recruit record
           const deleteDupReq = new sql.Request(transaction);
           await deleteDupReq
             .input('DiscardedID', sql.Int, discardedId)
@@ -306,7 +340,7 @@ module.exports = async function (context, req) {
             try { await transaction.rollback(); } catch (_) {}
           }
           context.log.error('Merge transaction failed:', txErr.message);
-          return sendJson(500, { message: 'Failed to merge candidate records.', error: txErr.message });
+          return sendJson(500, { message: `Merge failed: ${txErr.message}`, error: txErr.message });
         }
       }
 
@@ -316,6 +350,6 @@ module.exports = async function (context, req) {
     return sendJson(405, { message: 'Method not allowed' });
   } catch (err) {
     context.log.error('Duplicate Reviews API error:', err);
-    return sendJson(500, { message: 'Server error', error: err.message });
+    return sendJson(500, { message: err.message || 'Server error', error: err.message });
   }
 };
