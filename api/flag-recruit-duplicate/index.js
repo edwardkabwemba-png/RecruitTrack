@@ -1,35 +1,112 @@
 const sql = require('mssql');
 
+const safeParseInt = (val) => {
+  if (val === null || val === undefined || val === '') return null;
+  const parsed = parseInt(val, 10);
+  return isNaN(parsed) ? null : parsed;
+};
+
 module.exports = async function (context, req) {
-  context.res = { headers: { 'Content-Type': 'application/json' } };
+  const sendJson = (status, payload) => {
+    context.res = {
+      status,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    };
+  };
 
   try {
-    const { recruitId, notes } = req.body || {};
-    const userId = req.headers['x-user-id'] || req.body?.userId;
-
-    if (!recruitId || !userId) {
-      context.res.status = 400;
-      context.res.body = JSON.stringify({ error: "recruitId and valid user authentication are required." });
-      return;
+    const connStr = process.env.SqlConnectionString || process.env.DATABASE_URL;
+    if (!connStr) {
+      return sendJson(500, { error: 'Missing SqlConnectionString in environment settings.' });
     }
 
-    const pool = await sql.connect(process.env.SqlConnectionString || process.env.DATABASE_URL);
+    let body = req.body || {};
+    if (typeof body === 'string') {
+      try { body = JSON.parse(body); } catch (e) {}
+    }
 
-    await pool.request()
-      .input('CandidateID_A', sql.Int, recruitId)
-      .input('CandidateID_B', sql.Int, recruitId)
-      .input('MatchReason', sql.NVarChar(100), notes ? `Manual Flag: ${notes}` : 'Manual Recruiter Flag')
-      .input('FlaggedByUserID', sql.Int, userId)
+    const recruitId = safeParseInt(body.recruitId || req.query.recruitId);
+    const duplicateRecruitId = safeParseInt(body.duplicateRecruitId || body.pairedRecruitId) || 0;
+    const notes = (body.notes || '').trim();
+    const flaggedByUserId = safeParseInt(req.headers['x-user-id'] || body.userId);
+
+    if (!recruitId) {
+      return sendJson(400, { error: 'Valid recruitId is required to flag a duplicate.' });
+    }
+
+    const pool = await sql.connect(connStr);
+
+    // Look up recruiter name for a descriptive MatchReason
+    let recruiterLabel = 'Recruiter';
+    if (flaggedByUserId) {
+      const userRes = await pool.request()
+        .input('UserID', sql.Int, flaggedByUserId)
+        .query('SELECT TOP 1 FullName FROM dbo.Users WHERE UserID = @UserID');
+      if (userRes.recordset && userRes.recordset.length > 0 && userRes.recordset[0].FullName) {
+        recruiterLabel = userRes.recordset[0].FullName;
+      }
+    }
+
+    const matchReason = notes
+      ? `Flagged by ${recruiterLabel}: ${notes.substring(0, 180)}`
+      : `Manually flagged by ${recruiterLabel}`;
+
+    // Avoid duplicate open pending entries for the exact same candidate/pair
+    const existingCheck = await pool.request()
+      .input('CandidateA_ID', sql.Int, recruitId)
+      .input('CandidateB_ID', sql.Int, duplicateRecruitId)
       .query(`
-        INSERT INTO dbo.DuplicateReviewQueue (CandidateID_A, CandidateID_B, MatchReason, FlaggedByUserID, Status)
-        VALUES (@CandidateID_A, @CandidateID_B, @MatchReason, @FlaggedByUserID, 'Pending');
+        SELECT TOP 1 ReviewID
+        FROM dbo.DuplicateReviewQueue
+        WHERE ISNULL(Status, 'Pending') = 'Pending'
+          AND (
+            (CandidateA_ID = @CandidateA_ID AND CandidateB_ID = @CandidateB_ID)
+            OR (@CandidateB_ID > 0 AND CandidateA_ID = @CandidateB_ID AND CandidateB_ID = @CandidateA_ID)
+          )
       `);
 
-    context.res.status = 200;
-    context.res.body = JSON.stringify({ success: true, message: "Candidate successfully flagged for Admin Duplicate Review." });
+    if (existingCheck.recordset && existingCheck.recordset.length > 0) {
+      return sendJson(200, {
+        message: 'This candidate is already in the Pending Duplicate Review queue.',
+        reviewId: existingCheck.recordset[0].ReviewID
+      });
+    }
+
+    const insertRes = await pool.request()
+      .input('CandidateA_ID', sql.Int, recruitId)
+      .input('CandidateB_ID', sql.Int, duplicateRecruitId)
+      .input('MatchReason', sql.NVarChar(255), matchReason)
+      .input('FlaggedByUserID', sql.Int, flaggedByUserId)
+      .input('Notes', sql.NVarChar(sql.MAX), notes || null)
+      .query(`
+        INSERT INTO dbo.DuplicateReviewQueue (
+          CandidateA_ID,
+          CandidateB_ID,
+          MatchReason,
+          FlaggedByUserID,
+          FlaggedDate,
+          Status,
+          Notes
+        )
+        OUTPUT INSERTED.ReviewID
+        VALUES (
+          @CandidateA_ID,
+          @CandidateB_ID,
+          @MatchReason,
+          @FlaggedByUserID,
+          GETDATE(),
+          'Pending',
+          @Notes
+        );
+      `);
+
+    return sendJson(201, {
+      message: 'Candidate flagged for Admin Duplicate Review.',
+      reviewId: insertRes.recordset?.[0]?.ReviewID
+    });
   } catch (err) {
-    context.log.error("Error flagging recruit duplicate:", err.message);
-    context.res.status = 500;
-    context.res.body = JSON.stringify({ error: err.message });
+    context.log.error('Error in flag-recruit-duplicate:', err.message);
+    return sendJson(500, { error: err.message });
   }
 };
