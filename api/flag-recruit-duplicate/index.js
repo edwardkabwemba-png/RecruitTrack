@@ -27,7 +27,8 @@ module.exports = async function (context, req) {
     }
 
     const recruitId = safeParseInt(body.recruitId || req.query.recruitId);
-    const duplicateRecruitId = safeParseInt(body.duplicateRecruitId || body.pairedRecruitId) || 0;
+    const rawDupId = safeParseInt(body.duplicateRecruitId || body.pairedRecruitId);
+    const duplicateRecruitId = rawDupId && rawDupId > 0 ? rawDupId : null;
     const notes = (body.notes || '').trim();
     const flaggedByUserId = safeParseInt(req.headers['x-user-id'] || body.userId);
 
@@ -36,6 +37,21 @@ module.exports = async function (context, req) {
     }
 
     const pool = await sql.connect(connStr);
+
+    // Ensure CandidateB_ID allows NULL for single-record manual flags
+    await pool.request().query(`
+      IF EXISTS (
+        SELECT 1
+        FROM INFORMATION_SCHEMA.COLUMNS
+        WHERE TABLE_SCHEMA = 'dbo'
+          AND TABLE_NAME = 'DuplicateReviewQueue'
+          AND COLUMN_NAME = 'CandidateB_ID'
+          AND IS_NULLABLE = 'NO'
+      )
+      BEGIN
+        ALTER TABLE dbo.DuplicateReviewQueue ALTER COLUMN CandidateB_ID INT NULL;
+      END
+    `);
 
     // Look up recruiter name for a descriptive MatchReason
     let recruiterLabel = 'Recruiter';
@@ -61,8 +77,11 @@ module.exports = async function (context, req) {
         FROM dbo.DuplicateReviewQueue
         WHERE ISNULL(Status, 'Pending') = 'Pending'
           AND (
-            (CandidateA_ID = @CandidateA_ID AND CandidateB_ID = @CandidateB_ID)
-            OR (@CandidateB_ID > 0 AND CandidateA_ID = @CandidateB_ID AND CandidateB_ID = @CandidateA_ID)
+            (@CandidateB_ID IS NULL AND CandidateA_ID = @CandidateA_ID AND CandidateB_ID IS NULL)
+            OR (@CandidateB_ID IS NOT NULL AND (
+              (CandidateA_ID = @CandidateA_ID AND CandidateB_ID = @CandidateB_ID)
+              OR (CandidateA_ID = @CandidateB_ID AND CandidateB_ID = @CandidateA_ID)
+            ))
           )
       `);
 
