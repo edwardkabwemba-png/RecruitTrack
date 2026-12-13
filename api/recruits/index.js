@@ -280,6 +280,10 @@ module.exports = async function (context, req) {
             r.SeniorityLevel,
             r.TotalYearsExperience,
             r.HighestEducationLevel,
+            r.CurrentRate,
+            r.CurrentRateCurrency,
+            r.CurrentRateRaw,
+            r.CurrentRateFrequency,
             r.ExpectedRate,
             r.ExpectedRateCurrency,
             r.ExpectedRateRaw,
@@ -406,15 +410,16 @@ module.exports = async function (context, req) {
       const assignedRecruiterId = safeParseInt(body.recruiterId) || activeUserId;
       const parsedDateSourced = safeParseDate(body.dateSourced);
 
-      const currentCurrency = (body.currentRateCurrency || body.currentCurrency || 'ZAR').toUpperCase().trim();
-      const expectedCurrency = (body.expectedRateCurrency || body.expectedCurrency || 'ZAR').toUpperCase().trim();
+      const currentCurrency = (body.currentRateCurrency || body.currentCurrency || 'ZAR').split('(')[0].trim().toUpperCase();
+      const expectedCurrency = (body.expectedRateCurrency || body.expectedCurrency || 'ZAR').split('(')[0].trim().toUpperCase();
 
       const currentMultiplier = await getZarExchangeRate(pool, currentCurrency, context);
       const expectedMultiplier = await getZarExchangeRate(pool, expectedCurrency, context);
 
-      const rawCurrentRate = safeParseFloat(body.currentRateRaw || body.currentRateOriginal || body.currentRate);
-      const rawExpectedRate = safeParseFloat(body.expectedRateRaw || body.expectedRateOriginal || body.expectedRate);
+      const rawCurrentRate = safeParseFloat(body.currentRateRaw ?? body.currentRateOriginal ?? body.currentRate);
+      const rawExpectedRate = safeParseFloat(body.expectedRateRaw ?? body.expectedRateOriginal ?? body.expectedRate);
 
+      // Always store ZAR equivalent in CurrentRate and ExpectedRate
       const finalCurrentRateZar = currentCurrency === 'ZAR' 
         ? rawCurrentRate 
         : (rawCurrentRate !== null ? parseFloat((rawCurrentRate * currentMultiplier).toFixed(2)) : null);

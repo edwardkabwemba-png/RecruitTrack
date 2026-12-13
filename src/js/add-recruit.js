@@ -77,6 +77,21 @@ function getCleanCurrencyCode(currencyStr) {
   return String(currencyStr).split('(')[0].trim().toUpperCase() || 'ZAR';
 }
 
+// Safely match currency dropdown option even if option value includes symbol like "INR (₹)"
+function setCurrencySelectValue(id, currencyCode) {
+  const el = getElem(id);
+  if (!el || !currencyCode) return;
+  const target = getCleanCurrencyCode(currencyCode);
+
+  for (const opt of el.options) {
+    if (getCleanCurrencyCode(opt.value) === target) {
+      el.value = opt.value;
+      return;
+    }
+  }
+  el.value = target;
+}
+
 document.addEventListener('DOMContentLoaded', async () => {
   const currentUserId = getStoredUserId();
   if (!currentUserId) {
@@ -486,11 +501,8 @@ async function handleCountryChange() {
 
   if (!editingRecruitId) {
     const defaultCurrency = COUNTRY_CURRENCY_MAP[country] || 'ZAR';
-    const currentCurrSel = getElem('currentCurrencySelect');
-    const expectedCurrSel = getElem('expectedCurrencySelect');
-
-    if (currentCurrSel) currentCurrSel.value = defaultCurrency;
-    if (expectedCurrSel) expectedCurrSel.value = defaultCurrency;
+    setCurrencySelectValue('currentCurrencySelect', defaultCurrency);
+    setCurrencySelectValue('expectedCurrencySelect', defaultCurrency);
   }
 
   await loadLocationsForCountry(country);
@@ -628,12 +640,21 @@ async function loadExistingCandidateData(recruitId) {
     setVal('idNumber', data.IdNumber);
     setVal('noticePeriod', data.NoticePeriod);
 
-    // Read Currency columns from DB
+    // Restore original entered currency and raw amount (DB retains ZAR in CurrentRate/ExpectedRate)
     const currentCurrencyVal = getCleanCurrencyCode(data.CurrentRateCurrency || data.CurrentCurrency || 'ZAR');
     const expectedCurrencyVal = getCleanCurrencyCode(data.ExpectedRateCurrency || data.ExpectedCurrency || 'ZAR');
 
-    setVal('currentCurrencySelect', currentCurrencyVal);
-    setVal('expectedCurrencySelect', expectedCurrencyVal);
+    setCurrencySelectValue('currentCurrencySelect', currentCurrencyVal);
+    setCurrencySelectValue('expectedCurrencySelect', expectedCurrencyVal);
+
+    if (data.CurrentRateFrequency) {
+      setVal('currentRateFrequency', data.CurrentRateFrequency);
+      setVal('currentFrequencySelect', data.CurrentRateFrequency);
+    }
+    if (data.ExpectedRateFrequency) {
+      setVal('expectedRateFrequency', data.ExpectedRateFrequency);
+      setVal('expectedFrequencySelect', data.ExpectedRateFrequency);
+    }
 
     const curRateVal = data.CurrentRateRaw !== null && data.CurrentRateRaw !== undefined ? data.CurrentRateRaw : (data.CurrentRateOriginal || data.CurrentRate);
     const expRateVal = data.ExpectedRateRaw !== null && data.ExpectedRateRaw !== undefined ? data.ExpectedRateRaw : (data.ExpectedRateOriginal || data.ExpectedRate);
@@ -950,14 +971,16 @@ async function handleCandidateSubmit(e) {
       skills: JSON.stringify(Array.from(document.querySelectorAll('#skillsContainer .tag-badge')).map(b => b.dataset.formatted)),
       certifications: JSON.stringify(Array.from(document.querySelectorAll('#certsContainer .tag-badge')).map(b => b.dataset.text)),
       otherSkills: getElem('otherSkills')?.value?.trim() || null,
-      comments: getElem('candidateComments')?.value?.trim() || null,
+      comments: getElem('candidateComments')?.value?.trim() || '',
       noticePeriod: getElem('noticePeriod')?.value || '30 Days',
       
       currentCurrency: currentCurrency,
+      currentRateFrequency: getElem('currentRateFrequency')?.value || getElem('currentFrequencySelect')?.value || 'Monthly',
       currentRateRaw: rawCurrentRate,
       currentRateOriginal: rawCurrentRate,
 
       expectedCurrency: expectedCurrency,
+      expectedRateFrequency: getElem('expectedRateFrequency')?.value || getElem('expectedFrequencySelect')?.value || 'Monthly',
       expectedRateRaw: rawExpectedRate,
       expectedRateOriginal: rawExpectedRate,
 
