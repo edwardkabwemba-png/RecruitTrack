@@ -18,8 +18,69 @@ const safeParseDate = (val) => {
   return isNaN(d.getTime()) ? new Date() : d;
 };
 
-async function getZarExchangeRate(pool, currency) {
+async function refreshExchangeRatesIfStale(pool, context) {
+  try {
+    const existingRes = await pool.request().query(`
+      SELECT CurrencyPair, LastUpdated
+      FROM dbo.ExchangeRates
+      WHERE UPPER(CurrencyPair) LIKE '%_ZAR'
+        AND UPPER(CurrencyPair) != 'ZAR_ZAR'
+    `);
+
+    const rows = existingRes.recordset || [];
+    if (rows.length === 0) return;
+
+    const oldestTimestamp = rows.reduce((min, r) => {
+      const t = r.LastUpdated ? new Date(r.LastUpdated).getTime() : 0;
+      return t < min ? t : min;
+    }, Date.now());
+
+    const twelveHoursMs = 12 * 60 * 60 * 1000;
+    if ((Date.now() - oldestTimestamp) <= twelveHoursMs) return;
+
+    const response = await fetch('https://open.er-api.com/v6/latest/ZAR');
+    if (!response.ok) return;
+
+    const data = await response.json();
+    if (data.result !== 'success' || !data.rates) return;
+
+    for (const row of rows) {
+      const pair = String(row.CurrencyPair).toUpperCase().trim();
+      const baseCode = pair.split('_')[0];
+      const zarToForeign = parseFloat(data.rates[baseCode]);
+
+      if (!zarToForeign || zarToForeign <= 0) continue;
+
+      const foreignToZar = parseFloat((1 / zarToForeign).toFixed(4));
+
+      await pool.request()
+        .input('Pair', sql.NVarChar(10), pair)
+        .input('Rate', sql.Decimal(18, 4), foreignToZar)
+        .query(`
+          UPDATE dbo.ExchangeRates
+          SET Rate = @Rate,
+              LastUpdated = GETDATE()
+          WHERE UPPER(CurrencyPair) = @Pair;
+        `);
+    }
+
+    await pool.request().query(`
+      UPDATE dbo.ExchangeRates
+      SET Rate = 1.0000,
+          LastUpdated = GETDATE()
+      WHERE UPPER(CurrencyPair) = 'ZAR_ZAR';
+    `);
+  } catch (err) {
+    if (context?.log?.warn) {
+      context.log.warn('Auto exchange-rate refresh skipped (using cached DB rates):', err.message);
+    }
+  }
+}
+
+async function getZarExchangeRate(pool, currency, context) {
   if (!currency || currency.toUpperCase().trim() === 'ZAR') return 1.0;
+  await refreshExchangeRatesIfStale(pool, context);
+
   const pair = `${currency.toUpperCase().trim()}_ZAR`;
   try {
     const res = await pool.request()
@@ -88,6 +149,7 @@ module.exports = async function (context, req) {
 
       if (action === 'exchangeRates') {
         try {
+          await refreshExchangeRatesIfStale(pool, context);
           const rates = await pool.request().query("SELECT CurrencyPair, Rate FROM dbo.ExchangeRates");
           return sendJson(200, rates.recordset || []);
         } catch (err) {
@@ -97,6 +159,8 @@ module.exports = async function (context, req) {
       }
 
       if (action === 'dropdowns') {
+        await refreshExchangeRatesIfStale(pool, context);
+
         const safeQuery = async (sqlText, fallback = []) => {
           try {
             const res = await pool.request().query(sqlText);
@@ -345,8 +409,8 @@ module.exports = async function (context, req) {
       const currentCurrency = (body.currentRateCurrency || body.currentCurrency || 'ZAR').toUpperCase().trim();
       const expectedCurrency = (body.expectedRateCurrency || body.expectedCurrency || 'ZAR').toUpperCase().trim();
 
-      const currentMultiplier = await getZarExchangeRate(pool, currentCurrency);
-      const expectedMultiplier = await getZarExchangeRate(pool, expectedCurrency);
+      const currentMultiplier = await getZarExchangeRate(pool, currentCurrency, context);
+      const expectedMultiplier = await getZarExchangeRate(pool, expectedCurrency, context);
 
       const rawCurrentRate = safeParseFloat(body.currentRateRaw || body.currentRateOriginal || body.currentRate);
       const rawExpectedRate = safeParseFloat(body.expectedRateRaw || body.expectedRateOriginal || body.expectedRate);
