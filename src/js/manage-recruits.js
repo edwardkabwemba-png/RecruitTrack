@@ -232,21 +232,32 @@ function formatSkillsDisplay(skillsRaw, otherSkillsRaw) {
 
 function formatExpectedRate(c) {
   const freqLabel = (c.ExpectedRateFrequency || 'Monthly').toLowerCase().startsWith('hour') ? '/ hr' : '/ mo';
-  const currency = (c.ExpectedRateCurrency || 'ZAR').toUpperCase();
-  const zarVal = c.ExpectedRate ? Number(c.ExpectedRate).toLocaleString('en-ZA') : null;
-  const rawVal = c.ExpectedRateRaw ? Number(c.ExpectedRateRaw).toLocaleString('en-US') : null;
+  const currency = (c.ExpectedRateCurrency || 'ZAR').split('(')[0].trim().toUpperCase();
+
+  const zarNum = c.ExpectedRate !== null && c.ExpectedRate !== undefined && c.ExpectedRate !== ''
+    ? Number(c.ExpectedRate)
+    : null;
+  const rawNum = c.ExpectedRateRaw !== null && c.ExpectedRateRaw !== undefined && c.ExpectedRateRaw !== ''
+    ? Number(c.ExpectedRateRaw)
+    : null;
+
+  const zarVal = zarNum !== null && !isNaN(zarNum) && zarNum > 0
+    ? zarNum.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 2 })
+    : null;
+  const rawVal = rawNum !== null && !isNaN(rawNum) && rawNum > 0
+    ? rawNum.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 2 })
+    : null;
 
   if (!zarVal && !rawVal) return '-';
 
   if (currency !== 'ZAR' && rawVal) {
-    const symbol = currency === 'INR' ? '₹' : currency === 'USD' ? '$' : currency === 'EUR' ? '€' : currency === 'GBP' ? '£' : currency;
     return `
-      <div>${symbol} ${rawVal} ${freqLabel}</div>
+      <div><strong>${currency} ${rawVal}</strong> ${freqLabel}</div>
       ${zarVal ? `<span class="tp-subtext">≈ R ${zarVal}</span>` : ''}
     `;
   }
 
-  return `R ${zarVal || rawVal} ${freqLabel}`;
+  return `<strong>R ${zarVal || rawVal}</strong> ${freqLabel}`;
 }
 
 async function fetchTalentPool() {
