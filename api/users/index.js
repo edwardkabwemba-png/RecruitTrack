@@ -1,5 +1,6 @@
 const sql = require('mssql');
 const crypto = require('crypto');
+const { requireAdmin } = require('../shared/requireAdmin');
 
 // SHA-256 helper matching the login endpoint
 function hashPasswordSHA256(password) {
@@ -10,7 +11,15 @@ module.exports = async function (context, req) {
   context.res = { headers: { 'Content-Type': 'application/json' } };
 
   try {
-    const pool = await sql.connect(process.env.SqlConnectionString);
+    const pool = await sql.connect(process.env.SqlConnectionString || process.env.DATABASE_URL);
+
+    // Block all non-admin access to dbo.Users
+    const auth = await requireAdmin(pool, req);
+    if (!auth.allowed) {
+      context.res.status = auth.status;
+      context.res.body = JSON.stringify({ message: auth.message });
+      return;
+    }
 
     if (req.method === 'GET') {
       const result = await pool.request().query(`
@@ -66,6 +75,9 @@ module.exports = async function (context, req) {
       context.res.body = JSON.stringify({ message: "User created successfully." });
       return;
     }
+
+    context.res.status = 405;
+    context.res.body = JSON.stringify({ message: "Method not allowed." });
 
   } catch (error) {
     context.log.error("Users API Error:", error);

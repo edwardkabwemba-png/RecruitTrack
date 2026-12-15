@@ -1,12 +1,23 @@
 const sql = require('mssql');
+const { requireAdmin } = require('../shared/requireAdmin');
 
 module.exports = async function (context, req) {
   context.res = { headers: { 'Content-Type': 'application/json' } };
 
   try {
-    const pool = await sql.connect(process.env.SqlConnectionString);
+    const pool = await sql.connect(process.env.SqlConnectionString || process.env.DATABASE_URL);
 
-    // GET Request: Retrieve all skills from SkillLibrary
+    // Enforce Admin-only access for all write operations (POST, PUT, DELETE)
+    if (req.method !== 'GET') {
+      const auth = await requireAdmin(pool, req);
+      if (!auth.allowed) {
+        context.res.status = auth.status;
+        context.res.body = JSON.stringify({ message: auth.message, error: auth.message });
+        return;
+      }
+    }
+
+    // GET Request: Retrieve all skills from SkillLibrary (Allowed for dropdowns)
     if (req.method === 'GET') {
       const result = await pool.request().query(`
         SELECT SkillID, SkillName, Category 
@@ -18,7 +29,7 @@ module.exports = async function (context, req) {
       return;
     }
 
-    // POST Request: Insert a new skill
+    // POST Request: Insert a new skill (Admin Only)
     if (req.method === 'POST') {
       const { skillName, category } = req.body || {};
 
@@ -40,6 +51,9 @@ module.exports = async function (context, req) {
       context.res.body = JSON.stringify({ message: "Skill added successfully." });
       return;
     }
+
+    context.res.status = 405;
+    context.res.body = JSON.stringify({ message: "Method not allowed." });
 
   } catch (error) {
     context.log.error("Skills API Error:", error);

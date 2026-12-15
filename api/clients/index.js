@@ -1,4 +1,5 @@
 const sql = require('mssql');
+const { requireAdmin } = require('../shared/requireAdmin');
 
 module.exports = async function (context, req) {
   context.log('HTTP trigger function processing request for /api/clients');
@@ -28,8 +29,21 @@ module.exports = async function (context, req) {
     return;
   }
 
+  // Enforce Admin-only access for all write operations (POST, PUT, DELETE)
+  if (req.method !== 'GET') {
+    const auth = await requireAdmin(pool, req);
+    if (!auth.allowed) {
+      context.res = {
+        status: auth.status,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: auth.message, error: auth.message })
+      };
+      return;
+    }
+  }
+
   // ==========================================
-  // GET METHOD — Fetch Clients
+  // GET METHOD — Fetch Clients (Allowed for dropdowns)
   // ==========================================
   if (req.method === 'GET') {
     try {
@@ -60,7 +74,7 @@ module.exports = async function (context, req) {
   }
 
   // ==========================================
-  // POST METHOD — Insert New Client
+  // POST METHOD — Insert New Client (Admin Only)
   // ==========================================
   else if (req.method === 'POST') {
     try {
@@ -112,5 +126,11 @@ module.exports = async function (context, req) {
         body: JSON.stringify({ error: 'Failed to insert client.', details: err.message })
       };
     }
+  } else {
+    context.res = {
+      status: 405,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ error: 'Method not allowed.' })
+    };
   }
 };

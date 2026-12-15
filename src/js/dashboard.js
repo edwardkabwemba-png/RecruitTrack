@@ -1,7 +1,6 @@
 document.addEventListener("DOMContentLoaded", async () => {
   // --- ROUTE GUARD: Check for logged-in user credentials ---
-  const storedUser = JSON.parse(localStorage.getItem("user") || sessionStorage.getItem("user") || "{}");
-  const currentUserId = storedUser.userId || storedUser.UserID || storedUser.id || '';
+  const currentUserId = getStoredUserId();
 
   if (!currentUserId) {
     window.location.href = "index.html";
@@ -17,7 +16,15 @@ let searchDebounceTimeout = null;
 
 function getStoredUserId() {
   const storedUser = JSON.parse(localStorage.getItem("user") || sessionStorage.getItem("user") || "{}");
-  return storedUser.userId || storedUser.UserID || storedUser.id || '';
+  return (
+    storedUser.userId ||
+    storedUser.UserID ||
+    storedUser.id ||
+    localStorage.getItem("userId") ||
+    sessionStorage.getItem("userId") ||
+    window.currentUserId ||
+    ""
+  );
 }
 
 async function loadDashboardData(userId, searchTerm = '') {
@@ -29,13 +36,13 @@ async function loadDashboardData(userId, searchTerm = '') {
       return;
     }
 
-    let url = `/api/dashboard?userId=${currentUserId}`;
+    let url = `/api/dashboard?userId=${encodeURIComponent(currentUserId)}`;
     if (searchTerm.trim()) {
       url += `&search=${encodeURIComponent(searchTerm.trim())}`;
     }
 
     const res = await fetch(url, {
-      headers: { "x-user-id": currentUserId }
+      headers: { "x-user-id": String(currentUserId) }
     });
 
     if (res.status === 401 || res.status === 403) {
@@ -69,7 +76,7 @@ async function loadDashboardData(userId, searchTerm = '') {
 }
 
 // =========================================================================
-// SECTION 1 — Roles We're Currently Sourcing For (Includes All Stage Counts)
+// SECTION 1 — Roles We're Currently Sourcing For (Lead + Co-Recruited Roles)
 // =========================================================================
 function renderRoles(roles) {
   const container = document.getElementById('rolesContainer');
@@ -79,6 +86,8 @@ function renderRoles(roles) {
     container.innerHTML = `<p style="color: #64748b; font-size: 0.85rem; padding: 15px;">No active roles currently assigned to you.</p>`;
     return;
   }
+
+  const loggedInUserId = parseInt(getStoredUserId(), 10);
 
   container.innerHTML = roles.map(r => {
     // Read stage counts with robust field name fallbacks
@@ -95,7 +104,9 @@ function renderRoles(roles) {
     const hired = r.HiredCount || r.hiredCount || r.hiredcount || 0;
     const unsuccessful = r.UnsuccessfulCount || r.NotSuccessfulCount || r.FailedCount || r.unsuccessfulCount || 0;
 
-    const total = r.TotalCandidates !== undefined && r.TotalCandidates !== null ? r.TotalCandidates : (sourced + discussion + screened + cv + interviewed + offer + hired + unsuccessful);
+    const total = r.TotalCandidates !== undefined && r.TotalCandidates !== null
+      ? r.TotalCandidates
+      : (sourced + discussion + screened + cv + interviewed + offer + hired + unsuccessful);
 
     const safeTotal = total > 0 ? total : 1;
 
@@ -108,6 +119,15 @@ function renderRoles(roles) {
     const hiredPct = (hired / safeTotal) * 100;
     const unsuccessfulPct = (unsuccessful / safeTotal) * 100;
 
+    const isCoRecruiter = r.CreatedByUserID && loggedInUserId && Number(r.CreatedByUserID) !== loggedInUserId;
+    const coRecruiterBadge = isCoRecruiter
+      ? `<span class="badge" style="background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; padding: 2px 8px; border-radius: 4px; font-size: 0.72rem; font-weight: 600;">Co-Recruiter</span>`
+      : '';
+
+    const formattedRoleId = `#RL-${String(r.RoleID).padStart(4, '0')}`;
+    const educationDisplay = r.MinEducation || r.Education || 'Degree Required';
+    const seniorityDisplay = r.SeniorityLevel || r.Seniority || 'Mid-Senior';
+
     return `
       <div class="role-card" style="background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 16px; margin-bottom: 16px;">
         <div class="role-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
@@ -115,16 +135,17 @@ function renderRoles(roles) {
             <button class="toggle-btn" onclick="toggleDetails('role-desc-${r.RoleID}', this)" style="padding: 2px 8px; cursor: pointer; border: 1px solid #cbd5e1; border-radius: 4px; background: #f8fafc; font-weight: bold;">+</button>
             <span style="font-weight: 700; font-size: 1.05rem; color: #0f172a;">${r.PositionTitle || 'Untitled Position'}</span>
             <span style="font-weight: normal; color: #64748b;">— Client: ${r.ClientName || 'N/A'}</span>
-            <span class="badge badge-code" style="background: #f1f5f9; color: #475569; padding: 2px 8px; border-radius: 4px; font-size: 0.75rem; font-weight: 600;">#RL-0${r.RoleID}</span>
+            <span class="badge badge-code" style="background: #f1f5f9; color: #475569; padding: 2px 8px; border-radius: 4px; font-size: 0.75rem; font-weight: 600;">${formattedRoleId}</span>
             <span class="badge ${r.Status === 'Active' ? 'badge-active' : 'badge-frozen'}">${r.Status || 'ACTIVE'}</span>
+            ${coRecruiterBadge}
           </div>
           <a href="add-recruit.html?roleId=${r.RoleID}" class="btn-sm" style="padding: 6px 12px; background: #1d4ed8; color: #ffffff; text-decoration: none; border-radius: 6px; font-size: 0.8rem; font-weight: 600;">+ Add Recruit</a>
         </div>
 
         <div id="role-desc-${r.RoleID}" class="role-details" style="display: none; margin-top: 12px; padding: 10px; background: #f8fafc; border-radius: 6px; font-size: 0.85rem; color: #334155;">
           <strong>Skills required:</strong> ${r.RequiredSkills || 'N/A'} &mdash; 
-          <strong>Education:</strong> ${r.Education || 'Degree Required'} &mdash; 
-          <strong>Seniority:</strong> ${r.Seniority || 'Mid-Senior'}
+          <strong>Education:</strong> ${educationDisplay} &mdash; 
+          <strong>Seniority:</strong> ${seniorityDisplay}
         </div>
 
         <div class="progress-group" style="margin-top: 14px;">
