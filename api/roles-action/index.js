@@ -5,15 +5,16 @@ module.exports = async function (context, req) {
 
   try {
     const body = req.body || {};
-    const action = body.action;
-    const roleId = body.roleId;
-    
-    // Read userId from body or header
-    const userId = body.userId || req.headers['x-user-id'] || req.query.userId;
+    const action = (body.action || '').trim();
+    const parsedRoleId = parseInt(body.roleId || req.query.roleId, 10);
 
-    if (!action || !roleId) {
+    // Read userId from body, header, or query
+    const rawUserId = body.userId || req.headers['x-user-id'] || req.query.userId;
+    const parsedUserId = parseInt(rawUserId, 10);
+
+    if (!action || isNaN(parsedRoleId)) {
       context.res.status = 400;
-      context.res.body = JSON.stringify({ message: "Missing required parameters (action and roleId)." });
+      context.res.body = JSON.stringify({ message: "Missing or invalid required parameters (action and roleId)." });
       return;
     }
 
@@ -29,7 +30,7 @@ module.exports = async function (context, req) {
       if (action === 'Close') newStatus = 'Closed';
 
       await pool.request()
-        .input('RoleID', sql.Int, roleId)
+        .input('RoleID', sql.Int, parsedRoleId)
         .input('Status', sql.VarChar(20), newStatus)
         .query('UPDATE dbo.Roles SET Status = @Status WHERE RoleID = @RoleID');
 
@@ -42,15 +43,16 @@ module.exports = async function (context, req) {
     // 2. JOIN AS CO-RECRUITER ACTION
     // ==========================================
     if (action === 'Join') {
-      if (!userId) {
+      if (isNaN(parsedUserId)) {
         context.res.status = 400;
-        context.res.body = JSON.stringify({ message: "User ID is required to join as a co-recruiter." });
+        context.res.body = JSON.stringify({ message: "Valid User ID is required to join as a co-recruiter." });
         return;
       }
 
       // Check current role status and recruiter assignment count
       const checkRole = await pool.request()
-        .input('RoleID', sql.Int, roleId)
+        .input('RoleID', sql.Int, parsedRoleId)
+        .input('UserID', sql.Int, parsedUserId)
         .query(`
           SELECT 
             r.Status,
@@ -58,7 +60,7 @@ module.exports = async function (context, req) {
             (SELECT COUNT(*) FROM dbo.RoleRecruiters WHERE RoleID = @RoleID AND UserID = @UserID) AS IsAlreadyAssigned
           FROM dbo.Roles r
           WHERE r.RoleID = @RoleID
-        `, { UserID: userId });
+        `);
 
       if (!checkRole.recordset.length) {
         context.res.status = 404;
@@ -88,8 +90,8 @@ module.exports = async function (context, req) {
 
       // Insert new recruiter assignment safely
       await pool.request()
-        .input('RoleID', sql.Int, roleId)
-        .input('UserID', sql.Int, userId)
+        .input('RoleID', sql.Int, parsedRoleId)
+        .input('UserID', sql.Int, parsedUserId)
         .query(`
           IF NOT EXISTS (SELECT 1 FROM dbo.RoleRecruiters WHERE RoleID = @RoleID AND UserID = @UserID)
           BEGIN
