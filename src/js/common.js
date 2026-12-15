@@ -16,12 +16,74 @@ function getStoredUser() {
   }
 }
 
+function saveStoredUser(updatedUser) {
+  const serialized = JSON.stringify(updatedUser);
+  if (localStorage.getItem('user') !== null) {
+    localStorage.setItem('user', serialized);
+  } else {
+    sessionStorage.setItem('user', serialized);
+  }
+}
+
 function isUserAdmin(user) {
   const role = String(user?.role || user?.Role || user?.userRole || '').trim().toLowerCase();
   return role === 'admin';
 }
 
-function enforceAdminAccessAndSidebar() {
+function setAdminSidebarVisibility(visible) {
+  const displayVal = visible ? '' : 'none';
+
+  document.querySelectorAll('.sidebar .nav-section-title').forEach(titleEl => {
+    if (titleEl.textContent.trim().toUpperCase() === 'ADMIN') {
+      const nextNavList = titleEl.nextElementSibling;
+      if (nextNavList && nextNavList.classList.contains('nav-list')) {
+        nextNavList.style.display = displayVal;
+      }
+      titleEl.style.display = displayVal;
+    }
+  });
+
+  // Fallback: toggle any individual admin links if custom markup is used
+  document.querySelectorAll('.sidebar a.nav-link').forEach(link => {
+    const href = (link.getAttribute('href') || '').split('?')[0].trim().toLowerCase();
+    if (ADMIN_PAGES.includes(href)) {
+      const li = link.closest('li');
+      if (li) li.style.display = displayVal;
+      else link.style.display = displayVal;
+    }
+  });
+}
+
+async function resolveUserRoleFromDb(user, userId) {
+  if (user.role || user.Role || user.userRole) {
+    return isUserAdmin(user);
+  }
+
+  try {
+    const res = await fetch(`/api/dashboard?userId=${encodeURIComponent(userId)}`, {
+      headers: { 'x-user-id': String(userId) }
+    });
+
+    if (res.ok) {
+      const data = await res.json();
+      const dbRole = data?.currentUser?.role || data?.currentUser?.Role || '';
+      if (dbRole) {
+        user.role = dbRole;
+        if (!user.fullName && data?.currentUser?.name) {
+          user.fullName = data.currentUser.name;
+        }
+        saveStoredUser(user);
+        return isUserAdmin(user);
+      }
+    }
+  } catch (err) {
+    console.warn('Could not verify user role from dbo.Users:', err);
+  }
+
+  return false;
+}
+
+async function enforceAdminAccessAndSidebar() {
   const user = getStoredUser();
   const userId = user.userId || user.UserID || user.id || localStorage.getItem('userId') || sessionStorage.getItem('userId');
   const currentPage = window.location.pathname.split('/').pop().toLowerCase();
@@ -32,42 +94,22 @@ function enforceAdminAccessAndSidebar() {
     return;
   }
 
-  const adminStatus = isUserAdmin(user);
+  // Hide ADMIN section initially until role is verified
+  setAdminSidebarVisibility(false);
 
-  // 1. Block direct URL access to any Admin page for non-admins
-  if (!adminStatus && ADMIN_PAGES.includes(currentPage)) {
-    window.location.replace('dashboard.html');
-    return;
-  }
+  const adminStatus = await resolveUserRoleFromDb(user, userId);
 
-  // 2. Populate logged-in user label in sidebar footer
+  // Populate logged-in user label in sidebar footer
   const fullName = user.fullName || user.FullName || user.name || '';
   const userLabel = document.getElementById('sidebarUserName');
   if (userLabel && fullName) {
     userLabel.textContent = fullName;
   }
 
-  // 3. Hide the ADMIN section title and nav list in the sidebar for Recruiters
-  if (!adminStatus) {
-    document.querySelectorAll('.sidebar .nav-section-title').forEach(titleEl => {
-      if (titleEl.textContent.trim().toUpperCase() === 'ADMIN') {
-        const nextNavList = titleEl.nextElementSibling;
-        if (nextNavList && nextNavList.classList.contains('nav-list')) {
-          nextNavList.style.display = 'none';
-        }
-        titleEl.style.display = 'none';
-      }
-    });
-
-    // Fallback: hide any individual admin links if custom markup is used
-    document.querySelectorAll('.sidebar a.nav-link').forEach(link => {
-      const href = (link.getAttribute('href') || '').split('?')[0].trim().toLowerCase();
-      if (ADMIN_PAGES.includes(href)) {
-        const li = link.closest('li');
-        if (li) li.style.display = 'none';
-        else link.style.display = 'none';
-      }
-    });
+  if (adminStatus) {
+    setAdminSidebarVisibility(true);
+  } else if (ADMIN_PAGES.includes(currentPage)) {
+    window.location.replace('dashboard.html');
   }
 }
 
