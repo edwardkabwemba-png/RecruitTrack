@@ -56,4 +56,8 @@ module.exports = async function (context, req) {
     context.res.body = JSON.stringify({ message: "Method not allowed." });
 
   } catch (error) {
-    context
+    context.log.error("Positions API Error:", error);
+    context.res.status = 500;
+    context.res.body = JSON.stringify({ message: "Server error", error: error.message });
+  }
+};
