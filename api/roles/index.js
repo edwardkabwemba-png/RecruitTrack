@@ -6,14 +6,20 @@ module.exports = async function (context, req) {
   try {
     const pool = await sql.connect(process.env.SqlConnectionString || process.env.DATABASE_URL);
 
-    // Read active user ID from header, request body, or recruiters array fallback
+    let body = req.body || {};
+    if (typeof body === 'string') {
+      try { body = JSON.parse(body); } catch (e) {}
+    }
+
+    // Read active user ID from header, request body, query, or recruiters array fallback
     const headerUserId = req.headers['x-user-id'];
-    const bodyUserId = req.body && req.body.createdByUserId;
-    const recruiterUserId = (req.body && Array.isArray(req.body.recruiters) && req.body.recruiters[0]) 
-      ? (typeof req.body.recruiters[0] === 'object' ? req.body.recruiters[0].id : req.body.recruiters[0])
+    const bodyUserId = body.userId || body.recruiterId || body.createdByUserId;
+    const queryUserId = req.query && req.query.userId;
+    const recruiterUserId = (Array.isArray(body.recruiters) && body.recruiters[0])
+      ? (typeof body.recruiters[0] === 'object' ? body.recruiters[0].id : body.recruiters[0])
       : null;
 
-    const rawUserId = headerUserId || bodyUserId || recruiterUserId;
+    const rawUserId = headerUserId || bodyUserId || queryUserId || recruiterUserId;
     const activeUserId = rawUserId ? parseInt(rawUserId, 10) : null;
 
     // ==========================================
@@ -22,7 +28,7 @@ module.exports = async function (context, req) {
     if (req.method === 'GET') {
       const { positionId, clientId, id, search, status, stage, myRoles } = req.query;
 
-      let query = 
+      let query =
         'SELECT ' +
         '  r.RoleID, ' +
         '  r.PositionID, ' +
@@ -49,7 +55,7 @@ module.exports = async function (context, req) {
         'FROM dbo.Roles r ' +
         'LEFT JOIN dbo.Positions p ON r.PositionID = p.PositionID ' +
         'LEFT JOIN dbo.Clients c ON r.ClientID = c.ClientID ' +
-        
+
         // Recruiters Aggregation
         'OUTER APPLY ( ' +
         '  SELECT ' +
@@ -155,6 +161,51 @@ module.exports = async function (context, req) {
     }
 
     // ==========================================
+    // ACTION HANDLERS (JOIN AS CO-RECRUITER, ETC.)
+    // ==========================================
+    const action = (body.action || req.query.action || '').trim();
+    if ((req.method === 'POST' || req.method === 'PUT') && action) {
+      try {
+        if (action === 'join' || action === 'joinAsCoRecruiter' || action === 'addRecruiter') {
+          const targetRoleId = parseInt(body.roleId || req.query.roleId || req.query.id, 10);
+          const targetUserId = parseInt(
+            body.userId || body.recruiterId || req.headers['x-user-id'] || req.query.userId,
+            10
+          );
+
+          if (!targetRoleId || isNaN(targetRoleId) || !targetUserId || isNaN(targetUserId)) {
+            context.res.status = 400;
+            context.res.body = JSON.stringify({ message: "Valid RoleID and UserID are required." });
+            return;
+          }
+
+          await pool.request()
+            .input('RoleID', sql.Int, targetRoleId)
+            .input('UserID', sql.Int, targetUserId)
+            .query(`
+              IF NOT EXISTS (SELECT 1 FROM dbo.RoleRecruiters WHERE RoleID = @RoleID AND UserID = @UserID)
+              BEGIN
+                INSERT INTO dbo.RoleRecruiters (RoleID, UserID)
+                VALUES (@RoleID, @UserID);
+              END
+            `);
+
+          context.res.status = 200;
+          context.res.body = JSON.stringify({ message: "Joined role as co-recruiter successfully." });
+          return;
+        }
+      } catch (actionErr) {
+        context.log.error("Roles Action Error:", actionErr);
+        context.res.status = 500;
+        context.res.body = JSON.stringify({
+          message: "Server error handling action",
+          error: actionErr.message
+        });
+        return;
+      }
+    }
+
+    // ==========================================
     // POST NEW ROLE
     // ==========================================
     if (req.method === 'POST') {
@@ -162,7 +213,7 @@ module.exports = async function (context, req) {
         positionId, clientId, seniority, education, fieldOfStudy,
         minExperience, location, workModel, rateMin, rateMax,
         recruiters, reqSkills, niceSkills, certifications
-      } = req.body || {};
+      } = body;
 
       if (!positionId || !clientId) {
         context.res.status = 400;
@@ -182,8 +233,8 @@ module.exports = async function (context, req) {
 
       if (!userCheck.recordset || userCheck.recordset.length === 0) {
         context.res.status = 400;
-        context.res.body = JSON.stringify({ 
-          message: `User with ID ${activeUserId} does not exist in dbo.Users. Please re-authenticate.` 
+        context.res.body = JSON.stringify({
+          message: `User with ID ${activeUserId} does not exist in dbo.Users. Please re-authenticate.`
         });
         return;
       }
@@ -192,7 +243,7 @@ module.exports = async function (context, req) {
       await transaction.begin();
 
       try {
-        const insertRoleQuery = 
+        const insertRoleQuery =
           'INSERT INTO dbo.Roles ' +
           '  (PositionID, ClientID, SeniorityLevel, MinEducation, FieldOfStudy, MinYearsExperience, Location, WorkModel, RateBudgetMin, RateBudgetMax, Status, CreatedByUserID, CreatedDate) ' +
           'OUTPUT INSERTED.RoleID ' +
@@ -308,9 +359,9 @@ module.exports = async function (context, req) {
   } catch (error) {
     context.log.error("Roles API Error:", error);
     context.res.status = 500;
-    context.res.body = JSON.stringify({ 
-      message: "Server error", 
-      error: error.message 
+    context.res.body = JSON.stringify({
+      message: "Server error",
+      error: error.message
     });
   }
 };

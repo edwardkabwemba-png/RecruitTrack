@@ -1,12 +1,23 @@
 const sql = require('mssql');
+const { requireAdmin } = require('../shared/requireAdmin');
 
 module.exports = async function (context, req) {
   context.res = { headers: { 'Content-Type': 'application/json' } };
 
   try {
-    const pool = await sql.connect(process.env.SqlConnectionString);
+    const pool = await sql.connect(process.env.SqlConnectionString || process.env.DATABASE_URL);
 
-    // GET Request: Retrieve all sources
+    // Enforce Admin-only access for all write operations (POST, PUT, DELETE)
+    if (req.method !== 'GET') {
+      const auth = await requireAdmin(pool, req);
+      if (!auth.allowed) {
+        context.res.status = auth.status;
+        context.res.body = JSON.stringify({ message: auth.message, error: auth.message });
+        return;
+      }
+    }
+
+    // GET Request: Retrieve all sources (Allowed for dropdowns)
     if (req.method === 'GET') {
       const result = await pool.request().query(`
         SELECT SourceID, SourceName 
@@ -19,7 +30,7 @@ module.exports = async function (context, req) {
       return;
     }
 
-    // POST Request: Insert a new source
+    // POST Request: Insert a new source (Admin Only)
     if (req.method === 'POST') {
       const { SourceName, sourceName } = req.body || {};
       const nameToSave = (SourceName || sourceName || '').trim();
@@ -42,10 +53,9 @@ module.exports = async function (context, req) {
       return;
     }
 
-    // DELETE Request: Delete source by ID
+    // DELETE Request: Delete source by ID (Admin Only)
     if (req.method === 'DELETE') {
-      // Extract ID from route parameter context.bindingData.id or URL query string
-      const sourceId = context.bindingData.id || req.query.id;
+      const sourceId = (context.bindingData && context.bindingData.id) || req.query.id;
 
       if (!sourceId) {
         context.res.status = 400;
@@ -54,7 +64,7 @@ module.exports = async function (context, req) {
       }
 
       const result = await pool.request()
-        .input('SourceID', sql.Int, sourceId)
+        .input('SourceID', sql.Int, parseInt(sourceId, 10))
         .query(`
           DELETE FROM dbo.Sources 
           WHERE SourceID = @SourceID
